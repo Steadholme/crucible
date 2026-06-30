@@ -1,0 +1,160 @@
+//! HTTP handlers + shared server-render helpers.
+//!
+//! - [`health`] — unauthenticated liveness probe (`/healthz`).
+//! - [`console`] — the SSO web console: recent samples, submission stats, paste-to-scan, IOC list +
+//!   add form, and the JSON sample detail.
+//! - [`api`] — the public service-token scan API (`/api/scan`).
+//!
+//! The shared design tokens / CSS are embedded (via `include_str!`) and inlined into every console
+//! page, matching the HOLDFAST enterprise brand. All sample-supplied text (filenames, IOC labels,
+//! extracted detail) is HTML-escaped on render — the console injects NO raw HTML, so an uploaded
+//! file can never inject script into the analyst's browser.
+
+pub mod api;
+pub mod console;
+pub mod health;
+
+use axum::http::{header, StatusCode};
+use axum::response::{Html, IntoResponse, Response};
+
+/// Embedded design system, inlined into each rendered page's `<style>`.
+pub const APP_CSS: &str = include_str!("../../static/app.css");
+
+/// The HOLDFAST shield glyph (small, for the app-bar brand lockup).
+pub const SHIELD_SVG: &str = r##"<svg viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg"><defs><linearGradient id="hf-shield-sm" x1="8" y1="4" x2="40" y2="44" gradientUnits="userSpaceOnUse"><stop stop-color="#818CF8"/><stop offset="1" stop-color="#4F46E5"/></linearGradient></defs><path d="M24 4 8 9.5V22c0 11 7 17.4 16 21.5C33 39.4 40 33 40 22V9.5L24 4Z" fill="url(#hf-shield-sm)"/><rect x="20" y="19" width="8" height="13" rx="1" fill="#fff" fill-opacity="0.92"/><path d="M20 19v-2.5a4 4 0 0 1 8 0V19" stroke="#fff" stroke-width="2" stroke-opacity="0.92" fill="none"/></svg>"##;
+
+/// Cross-subdomain SSO logout (terminated at the Keystone IdP behind the gateway).
+pub const LOGOUT_URL: &str = "https://id.w33d.xyz/_gw/auth/logout";
+
+/// Branded page + error shells.
+const PAGE_HTML: &str = include_str!("../../templates/page.html");
+const ERROR_HTML: &str = include_str!("../../templates/error.html");
+
+/// Format epoch seconds as a compact UTC timestamp `YYYY-MM-DD HH:MM:SSZ`.
+pub fn fmt_ts(secs: i64) -> String {
+    match time::OffsetDateTime::from_unix_timestamp(secs) {
+        Ok(dt) => format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}Z",
+            dt.year(),
+            dt.month() as u8,
+            dt.day(),
+            dt.hour(),
+            dt.minute(),
+            dt.second()
+        ),
+        Err(_) => secs.to_string(),
+    }
+}
+
+/// First `n` characters of a hash/id, for compact display.
+pub fn short(s: &str, n: usize) -> String {
+    s.chars().take(n).collect()
+}
+
+/// Human-readable byte size (`1.2 MB`).
+pub fn human_size(bytes: i64) -> String {
+    const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut v = bytes as f64;
+    let mut u = 0;
+    while v >= 1024.0 && u < UNITS.len() - 1 {
+        v /= 1024.0;
+        u += 1;
+    }
+    format!("{v:.1} {}", UNITS[u])
+}
+
+/// Render the shared HTML page shell with the app-bar.
+pub fn page(title: &str, email: Option<&str>, body: &str) -> String {
+    PAGE_HTML
+        .replace("{{CSS}}", APP_CSS)
+        .replace("{{SHIELD}}", SHIELD_SVG)
+        .replace("{{TITLE}}", &esc(title))
+        .replace("{{USERBOX}}", &userbox(title, email))
+        .replace("{{BODY}}", body)
+}
+
+/// Wrap a rendered page in an HTML response that also (re)sets the CSRF cookie.
+pub fn html_with_csrf(status: StatusCode, body: String, csrf: &str) -> Response {
+    (
+        status,
+        [(header::SET_COOKIE, crate::auth::csrf_cookie(csrf))],
+        Html(body),
+    )
+        .into_response()
+}
+
+/// A `303 See Other` redirect (post/redirect/get).
+pub fn redirect(location: &str) -> Response {
+    (
+        StatusCode::SEE_OTHER,
+        [(header::LOCATION, location.to_string())],
+    )
+        .into_response()
+}
+
+/// The right side of the app-bar: the page title, signed-in email (when known), and the
+/// cross-subdomain logout link.
+pub fn userbox(title: &str, email: Option<&str>) -> String {
+    let email_span = match email {
+        Some(e) if !e.is_empty() => format!("<span class=\"user-email\">{}</span>", esc(e)),
+        _ => String::new(),
+    };
+    format!(
+        "<span class=\"topbar__title\">{title}</span>\
+         {email_span}\
+         <a class=\"btn btn-ghost btn-sm\" href=\"{LOGOUT_URL}\">Log out</a>",
+        title = esc(title),
+    )
+}
+
+/// Render the branded error page (used by [`crate::error::AppError`]).
+pub fn render_error(
+    status: StatusCode,
+    heading: &str,
+    message: &str,
+    email: Option<&str>,
+) -> (StatusCode, Html<String>) {
+    let body = ERROR_HTML
+        .replace("{{CSS}}", APP_CSS)
+        .replace("{{SHIELD}}", SHIELD_SVG)
+        .replace("{{USERBOX}}", &userbox("Crucible", email))
+        .replace("{{STATUS}}", &status.as_u16().to_string())
+        .replace("{{HEADING}}", &esc(heading))
+        .replace("{{MESSAGE}}", &esc(message));
+    (status, Html(body))
+}
+
+/// Minimal HTML escaping for text/attribute interpolation.
+pub fn esc(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#x27;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escapes_html_metacharacters() {
+        assert_eq!(esc("<script>&\"'"), "&lt;script&gt;&amp;&quot;&#x27;");
+    }
+
+    #[test]
+    fn human_size_scales() {
+        assert_eq!(human_size(512), "512 B");
+        assert_eq!(human_size(2048), "2.0 KB");
+    }
+}

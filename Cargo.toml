@@ -1,0 +1,51 @@
+[package]
+name = "crucible"
+version = "0.1.0"
+edition = "2021"
+description = "Crucible — file detonation / upload threat analysis for the HOLDFAST stack (STATIC heuristics; never executes samples)."
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "crucible"
+path = "src/lib.rs"
+
+[[bin]]
+name = "crucible"
+path = "src/main.rs"
+
+[dependencies]
+# HTTP framework (shared with the rest of the estate). `multipart` enables the streaming
+# file-upload extractor used by POST /api/scan; the SSO console renders server-side HTML.
+axum = { version = "0.8", features = ["multipart"] }
+# Async runtime axum runs on. The Store trait is async: handlers `.await` it directly and
+# PgStore drives sqlx natively, so a worker thread is NEVER blocked (no sync-over-async bridge).
+# `rt-multi-thread` keeps the serving runtime parallel for concurrent reads.
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "fs", "io-util", "net", "time"] }
+# Erase the async Store trait methods so `Arc<dyn Store>` stays object-safe (the same seam as
+# the rest of the estate).
+async-trait = "0.1"
+# Deserialize the console form bodies; serialize the /api/scan JSON verdict + the audit events.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Ergonomic error/store enums -> HTML page (console) / JSON error envelope (/api).
+thiserror = "2"
+# Structured logging.
+tracing = "0.1"
+tracing-subscriber = "0.3"
+# Epoch -> UTC components for the sample timestamps (std only — no extra C deps). Same crate the
+# rest of the estate pins.
+time = { version = "0.3", default-features = false, features = ["std"] }
+# CSPRNG (OsRng) for sample ids + the double-submit CSRF token. rand 0.8 matches the estate path.
+rand = "0.8"
+# Content addressing (sha256 of sample bytes), service-token hashing, and IOC hash compare.
+# RustCrypto — pure Rust, no OpenSSL. `hex` renders the digest.
+sha2 = "0.10"
+hex = "0.4"
+# Portable PostgreSQL data layer. Runtime queries only (sqlx::query/Row) — NO compile-time macros,
+# so the build needs NO database. rustls TLS (no openssl). Standard SQL only, so the same
+# statements later run unchanged on FusionDB over pgwire.
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio-rustls", "postgres"] }
+
+[dev-dependencies]
+# ServiceExt::oneshot drives the Router in-process for the end-to-end tests (no port bind).
+tower = { version = "0.5", features = ["util"] }
