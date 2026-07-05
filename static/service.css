@@ -1,0 +1,104 @@
+/* Crucible service surface, layered after Odyssey canonical CSS.
+ *
+ * Only rules NOT covered by the canonical library live here: the userbox chrome helpers, the
+ * brand product tag, and Crucible's static-analysis console domain components (verdict/severity
+ * chips, findings, IOC list, sample table, stat/scan surfaces). Base/token/font/.btn/.card/
+ * .field/.pill/.stat/table/.layout/.console/.topbar are all provided by odyssey::APP_CSS. */
+
+/* Service-only token the canonical set does not define; bridged to the canonical accent border
+   tint so it tracks the converged indigo accent. */
+:root { --accent-border: var(--accent-soft-2); }
+
+.page-console { background: var(--bg); }
+
+/* -------------------------------------------------------------- app-bar helpers (userbox) */
+.allapps {
+  display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px;
+  border: 1px solid var(--border-2); border-radius: 8px; background: var(--surface);
+  font-size: 12.5px; font-weight: 500; color: var(--ink-2);
+}
+.allapps:hover { background: var(--bg-2); color: var(--ink); }
+.allapps svg { width: 14px; height: 14px; opacity: .8; }
+.userchip { display: inline-flex; align-items: center; gap: 8px; padding-left: 4px; }
+.userchip__avatar {
+  width: 28px; height: 28px; border-radius: 8px; flex: 0 0 auto;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: var(--accent); color: #fff; font-weight: 600; font-size: 12px;
+}
+.user-email { font-size: 13px; color: var(--ink-2); font-weight: 500; }
+@media (max-width: 640px) { .user-email, .topbar__title { display: none; } }
+
+/* brand product tag in the app-bar lockup */
+.brand__product {
+  font-size: 12px; font-weight: 600; color: var(--accent-2);
+  background: var(--accent-soft); border: 1px solid var(--accent-border);
+  border-radius: var(--radius-sm); padding: 2px 8px; letter-spacing: .01em;
+}
+
+/* alert banner (CSRF / decode errors) */
+.alert {
+  padding: 12px 16px; border-radius: var(--radius-sm); border: 1px solid var(--border);
+  font-size: 13.5px; margin: 0 0 20px; background: var(--surface-2); color: var(--ink-2);
+}
+.alert-danger { background: var(--down-soft); border-color: var(--down-border); color: var(--down-ink); }
+
+/* forms */
+.inline-form { margin: 0; }
+.scan-box textarea { font-family: var(--mono); font-size: 13px; min-height: 120px; }
+
+/* recent-samples table */
+.sample-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+.sample-table code { font-family: var(--mono); font-size: 12px; color: var(--ink); }
+.log__when { color: var(--ink-3); font-size: 12px; white-space: nowrap; }
+.log-empty { padding: 40px 18px; color: var(--ink-3); font-size: 14px; text-align: center; }
+
+/* type/meta pills (modifiers over the canonical .pill) */
+.pill--type { background: var(--accent-soft); color: var(--accent-2); border-color: var(--accent-border); font-family: var(--mono); }
+.pill--meta { background: var(--surface-2); color: var(--ink-3); border-color: var(--border); font-family: var(--mono); }
+
+/* verdict chips */
+.verdict {
+  display: inline-flex; align-items: center; padding: 2px 9px; border-radius: var(--radius-sm);
+  font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em;
+  border: 1px solid transparent;
+}
+.verdict--clean { background: var(--ok-soft); color: var(--ok-ink); border-color: var(--ok-border); }
+.verdict--suspicious { background: var(--warn-soft); color: var(--warn-ink); border-color: var(--warn-border); }
+.verdict--malicious { background: var(--down-soft); color: var(--down-ink); border-color: var(--down-border); }
+
+/* sha line in the verdict card */
+.upstream-line { margin: 0 0 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.upstream-line__label { font-size: 11px; font-weight: 600; color: var(--ink-3); text-transform: uppercase; letter-spacing: .04em; }
+
+/* heuristic findings */
+.findings { margin-top: 8px; }
+.finding { display: flex; gap: 10px; align-items: baseline; padding: 9px 0; border-top: 1px solid var(--border); }
+.finding:first-child { border-top: 0; }
+.finding__type { font-family: var(--mono); font-weight: 600; color: var(--ink); }
+.finding__detail { color: var(--ink-2); }
+
+/* severity tags */
+.sev {
+  display: inline-block; min-width: 60px; text-align: center; padding: 2px 6px;
+  border-radius: var(--radius-sm); font-size: 11px; font-weight: 600;
+  text-transform: uppercase; border: 1px solid transparent;
+}
+.sev--critical { background: var(--down-soft); color: var(--down-ink); border-color: var(--down-border); }
+.sev--high { background: var(--warn-soft); color: var(--warn-ink); border-color: var(--warn-border); }
+.sev--medium { background: var(--accent-soft); color: var(--accent-2); border-color: var(--accent-border); }
+.sev--low { background: var(--surface-2); color: var(--ink-3); border-color: var(--border); }
+.sev--info { background: var(--surface-2); color: var(--ink-3); border-color: var(--border); }
+
+/* known-bad IOC list */
+.ioc-list { margin-top: 16px; }
+.ioc-item {
+  display: flex; justify-content: space-between; gap: 8px; align-items: center;
+  padding: 9px 2px; border-top: 1px solid var(--border); font-size: 13px;
+}
+.ioc-item:first-child { border-top: 0; }
+.ioc-item span { color: var(--ink-3); }
+
+/* error / message page */
+.status-code { font-size: 44px; font-weight: 600; letter-spacing: -.02em; color: var(--accent-2); font-family: var(--mono); }
+.message-heading { margin: 8px 0; font-size: 20px; font-weight: 600; color: var(--ink); }
+.message-body { margin: 0 0 24px; color: var(--ink-2); }

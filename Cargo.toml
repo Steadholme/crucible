@@ -14,6 +14,8 @@ name = "crucible"
 path = "src/main.rs"
 
 [dependencies]
+# Vendored Odyssey canonical CSS (font + tokens + shared components) for server-rendered pages.
+odyssey = { path = "crates/odyssey" }
 # HTTP framework (shared with the rest of the estate). `multipart` enables the streaming
 # file-upload extractor used by POST /api/scan; the SSO console renders server-side HTML.
 axum = { version = "0.8", features = ["multipart"] }
