@@ -1,4 +1,4 @@
-//! Crucible — file detonation / upload threat analysis for the HOLDFAST stack.
+//! Crucible — file detonation / upload threat analysis for the Steadholme stack.
 //!
 //! Library root: defines [`AppState`], wires the routes via [`app`], and provides
 //! [`build_dev_state`] (in-memory store, audit off, temp quarantine) and [`build_state_from_env`]

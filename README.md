@@ -1,6 +1,6 @@
 # Crucible
 
-File detonation / upload threat analysis for the HOLDFAST sovereign-infra estate.
+File detonation / upload threat analysis for the Steadholme sovereign-infra estate.
 
 Crucible accepts a file (from a service client or pasted into the console), runs **static
 heuristic analysis** over the bytes, and returns a `clean | suspicious | malicious` verdict with the

@@ -2,7 +2,7 @@
 name = "crucible"
 version = "0.1.0"
 edition = "2021"
-description = "Crucible — file detonation / upload threat analysis for the HOLDFAST stack (STATIC heuristics; never executes samples)."
+description = "Crucible — file detonation / upload threat analysis for the Steadholme stack (STATIC heuristics; never executes samples)."
 license = "MIT OR Apache-2.0"
 
 [lib]
