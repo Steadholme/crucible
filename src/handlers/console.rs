@@ -15,11 +15,12 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::auth::{self, Identity};
-use crate::engine::{self, Finding, Severity, Verdict};
+use crate::engine::{self, Finding};
 use crate::error::AppError;
 use crate::handlers::api::{run_scan, ScanOutcome};
-use crate::handlers::{esc, fmt_ts, html_with_csrf, human_size, page, redirect, short};
-use crate::model::{Ioc, Sample};
+use crate::handlers::console_view;
+use crate::handlers::{html_with_csrf, page, redirect};
+use crate::model::Ioc;
 use crate::{now_secs, AppState};
 
 /// Max bytes accepted from the paste-to-scan box (the console is for quick triage, not big files).
@@ -210,214 +211,26 @@ async fn build_dashboard(
     let iocs = state.store.list_iocs().await;
     let stats = state.store.stats().await;
 
-    let banner = match (error, result) {
-        (Some(msg), _) => format!(
-            "<div class=\"alert alert-danger\" role=\"alert\">{}</div>",
-            esc(msg)
-        ),
-        (None, Some(outcome)) => render_result(outcome),
-        (None, None) => String::new(),
-    };
+    let result = result.map(|outcome| console_view::ResultView {
+        verdict: &outcome.sample.verdict,
+        cached: outcome.cached,
+        sha256: &outcome.sample.sha256,
+        file_type: &outcome.sample.file_type,
+        size: outcome.sample.size,
+        entropy: outcome.sample.entropy,
+        score: outcome.sample.score,
+        findings: &outcome.findings,
+    });
 
-    format!(
-        r##"<div class="console__head">
-  <h1>Crucible</h1>
-  <p class="sub">Static upload threat analysis for {email}. Service clients submit to <code>POST /api/scan</code> with a bearer token; paste a sample below for ad-hoc triage. Samples are analyzed STATICALLY and never executed.</p>
-</div>
-{banner}
-<div class="stat-grid">
-  <div class="stat"><div class="stat__num">{total}</div><div class="stat__label">Samples</div></div>
-  <div class="stat"><div class="stat__num stat__val--warn">{malicious}</div><div class="stat__label">Malicious</div></div>
-  <div class="stat"><div class="stat__num">{suspicious}</div><div class="stat__label">Suspicious</div></div>
-  <div class="stat"><div class="stat__num stat__val--ok">{clean}</div><div class="stat__label">Clean</div></div>
-</div>
-<div class="layout">
-  <section class="card">
-    <div class="card__head"><h2>Recent samples</h2></div>
-    <div class="card__body--list">{sample_table}</div>
-  </section>
-  <div>
-    <section class="card scan-box">
-      <div class="card__head"><h2>Paste &amp; scan</h2></div>
-      <div class="card__body">
-        <form method="post" action="/scan">
-          <input type="hidden" name="csrf_token" value="{csrf}">
-          <div class="field">
-            <label for="content">Sample content</label>
-            <textarea id="content" name="content" placeholder="Paste text, a script, or hex bytes…" required></textarea>
-          </div>
-          <div class="field">
-            <label for="mode">Interpret as</label>
-            <select id="mode" name="mode">
-              <option value="text">Text / script (UTF-8)</option>
-              <option value="hex">Hex bytes</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="filename">Filename (optional)</label>
-            <input type="text" id="filename" name="filename" maxlength="255" placeholder="e.g. invoice.pdf.exe" autocomplete="off">
-          </div>
-          <div class="actions"><button class="btn btn-primary" type="submit">Analyze</button></div>
-        </form>
-      </div>
-    </section>
-    <section class="card">
-      <div class="card__head"><h2>Known-bad IOCs</h2></div>
-      <div class="card__body">
-        <form class="inline-form" method="post" action="/iocs">
-          <input type="hidden" name="csrf_token" value="{csrf}">
-          <div class="field">
-            <label for="hash">Hash (sha256)</label>
-            <input type="text" id="hash" name="hash" maxlength="128" placeholder="deadbeef…" autocomplete="off" required>
-          </div>
-          <div class="field">
-            <label for="label">Label</label>
-            <input type="text" id="label" name="label" maxlength="120" placeholder="e.g. Emotet dropper" autocomplete="off">
-          </div>
-          <div class="actions"><button class="btn btn-primary btn-sm" type="submit">Add IOC</button></div>
-        </form>
-        <div class="ioc-list">{ioc_list}</div>
-      </div>
-    </section>
-  </div>
-</div>"##,
-        email = esc(&who.email),
-        banner = banner,
-        total = stats.total,
-        malicious = stats.malicious,
-        suspicious = stats.suspicious,
-        clean = stats.clean,
-        sample_table = render_samples(&samples),
-        csrf = esc(csrf),
-        ioc_list = render_iocs(&iocs),
+    console_view::render_dashboard(
+        &who.email,
+        csrf,
+        &samples,
+        &iocs,
+        stats,
+        result.as_ref(),
+        error,
     )
-}
-
-/// The verdict + findings card shown after a paste-scan.
-fn render_result(outcome: &ScanOutcome) -> String {
-    let s = &outcome.sample;
-    let cached = if outcome.cached {
-        " <span class=\"pill pill--meta\">cached</span>"
-    } else {
-        ""
-    };
-    let findings = if outcome.findings.is_empty() {
-        "<p class=\"muted\">No heuristic findings — nothing notable in the static scan.</p>"
-            .to_string()
-    } else {
-        outcome
-            .findings
-            .iter()
-            .map(render_finding)
-            .collect::<Vec<_>>()
-            .join("")
-    };
-    format!(
-        r##"<section class="card">
-  <div class="card__head"><h2>Verdict {verdict}{cached}</h2></div>
-  <div class="card__body">
-    <p class="upstream-line"><span class="upstream-line__label">SHA-256</span> <code>{sha}</code></p>
-    <p>
-      <span class="pill pill--type">{type_}</span>
-      <span class="pill pill--meta">{size}</span>
-      <span class="pill pill--meta">entropy {entropy:.2}</span>
-      <span class="pill pill--meta">score {score:.0}</span>
-    </p>
-    <div class="findings">{findings}</div>
-  </div>
-</section>"##,
-        verdict = verdict_pill(&s.verdict),
-        cached = cached,
-        sha = esc(&s.sha256),
-        type_ = esc(&s.file_type),
-        size = esc(&human_size(s.size)),
-        entropy = s.entropy,
-        score = s.score,
-        findings = findings,
-    )
-}
-
-fn render_finding(f: &Finding) -> String {
-    format!(
-        r##"<div class="finding"><span class="sev {sev_class}">{sev}</span><span><span class="finding__type">{type_}</span> — <span class="finding__detail">{detail}</span></span></div>"##,
-        sev_class = sev_class(f.severity),
-        sev = f.severity.as_str(),
-        type_ = esc(&f.type_),
-        detail = esc(&f.detail),
-    )
-}
-
-fn render_samples(samples: &[Sample]) -> String {
-    if samples.is_empty() {
-        return "<div class=\"log-empty\">No samples yet. Submissions to <code>/api/scan</code> and paste-scans appear here.</div>".to_string();
-    }
-    let rows = samples
-        .iter()
-        .map(|s| {
-            format!(
-                r##"<tr>
-  <td><code>{sha}</code></td>
-  <td>{name}</td>
-  <td><span class="pill pill--type">{type_}</span></td>
-  <td>{size}</td>
-  <td>{entropy:.2}</td>
-  <td>{verdict}</td>
-  <td class="log__when">{when}</td>
-  <td><a class="btn btn-ghost btn-sm" href="/api/sample/{full_sha}">JSON</a></td>
-</tr>"##,
-                sha = esc(&short(&s.sha256, 12)),
-                name = esc(&s.filename),
-                type_ = esc(&s.file_type),
-                size = esc(&human_size(s.size)),
-                entropy = s.entropy,
-                verdict = verdict_pill(&s.verdict),
-                when = esc(&fmt_ts(s.created_at)),
-                full_sha = esc(&s.sha256),
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("");
-    format!(
-        r##"<table class="sample-table">
-  <thead><tr><th>SHA-256</th><th>Name</th><th>Type</th><th>Size</th><th>Entropy</th><th>Verdict</th><th>When</th><th></th></tr></thead>
-  <tbody>{rows}</tbody>
-</table>"##,
-    )
-}
-
-fn render_iocs(iocs: &[Ioc]) -> String {
-    if iocs.is_empty() {
-        return "<p class=\"muted\">No IOC hashes yet. Add a known-bad sha256 to force a malicious verdict on match.</p>".to_string();
-    }
-    iocs.iter()
-        .map(|i| {
-            format!(
-                r##"<div class="ioc-item"><code>{hash}</code><span>{label}</span></div>"##,
-                hash = esc(&short(&i.hash, 16)),
-                label = esc(&i.label),
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("")
-}
-
-fn verdict_pill(verdict: &str) -> String {
-    let class = match Verdict::from_str(verdict) {
-        Verdict::Malicious => "verdict--malicious",
-        Verdict::Suspicious => "verdict--suspicious",
-        Verdict::Clean => "verdict--clean",
-    };
-    format!("<span class=\"verdict {class}\">{}</span>", esc(verdict))
-}
-
-fn sev_class(sev: Severity) -> &'static str {
-    match sev {
-        Severity::Critical => "sev--critical",
-        Severity::High => "sev--high",
-        Severity::Medium => "sev--medium",
-        Severity::Low => "sev--low",
-        Severity::Info => "sev--info",
-    }
 }
 
 /// Decode the paste box into bytes. `hex` parses whitespace-tolerant hex; anything else is UTF-8.
@@ -456,6 +269,105 @@ fn normalize_hash(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::Severity;
+    use crate::model::{Ioc, Sample};
+
+    fn sample(verdict: &str) -> Sample {
+        Sample {
+            id: "smp_test".to_string(),
+            sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".to_string(),
+            filename: "probe<\"&'>.bin".to_string(),
+            size: 2048,
+            file_type: "binary<&>".to_string(),
+            entropy: 7.125,
+            verdict: verdict.to_string(),
+            score: 45.0,
+            findings: 1,
+            submitted_by: "analyst@example.test".to_string(),
+            created_at: 0,
+        }
+    }
+
+    fn finding(severity: Severity) -> Finding {
+        Finding {
+            type_: "macro<script>".to_string(),
+            severity,
+            detail: "detail & evidence".to_string(),
+        }
+    }
+
+    fn outcome(cached: bool, findings: Vec<Finding>) -> ScanOutcome {
+        ScanOutcome {
+            sample: sample("malicious"),
+            findings,
+            cached,
+        }
+    }
+
+    fn identity() -> Identity {
+        Identity {
+            subject: "sub_test".to_string(),
+            email: "analyst@example.test".to_string(),
+        }
+    }
+
+    fn byte_fingerprint(value: &str) -> u64 {
+        value
+            .as_bytes()
+            .iter()
+            .fold(0xcbf29ce484222325, |hash, byte| {
+                (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+            })
+    }
+
+    #[tokio::test]
+    async fn render_dashboard_empty() {
+        let state = crate::build_dev_state();
+        let html = build_dashboard(&state, &identity(), "csrf<&", None, None).await;
+
+        assert!(html.contains("<div class=\"stat__num\">0</div>"));
+        assert!(html.contains("No samples yet."));
+        assert!(html.contains("No IOC hashes yet."));
+        assert!(!html.contains("role=\"alert\""));
+        assert_eq!(byte_fingerprint(&html), 9_763_831_558_015_801_237);
+    }
+
+    #[tokio::test]
+    async fn render_dashboard_populated() {
+        let state = crate::build_dev_state();
+        state
+            .store
+            .create_sample(&sample("malicious"))
+            .await
+            .unwrap();
+        state
+            .store
+            .add_ioc(&Ioc {
+                hash: "fedcba9876543210fedcba9876543210".to_string(),
+                label: "known<&>".to_string(),
+                created_at: 1,
+            })
+            .await
+            .unwrap();
+
+        let html = build_dashboard(&state, &identity(), "csrf<&", None, None).await;
+
+        assert!(html.contains("<div class=\"stat__num\">1</div>"));
+        assert!(html.contains("sample-table"));
+        assert!(html.contains("ioc-item"));
+        assert_eq!(byte_fingerprint(&html), 13_537_394_453_706_468_786);
+    }
+
+    #[tokio::test]
+    async fn render_dashboard_error_precedence() {
+        let state = crate::build_dev_state();
+        let outcome = outcome(true, vec![finding(Severity::Critical)]);
+        let html = build_dashboard(&state, &identity(), "csrf", Some(&outcome), Some("x<y")).await;
+
+        assert!(html.contains("<div class=\"alert alert-danger\" role=\"alert\">x&lt;y</div>"));
+        assert!(!html.contains("<h2>Verdict"));
+        assert_eq!(byte_fingerprint(&html), 16_119_780_670_004_709_462);
+    }
 
     #[test]
     fn decode_hex_and_text() {

@@ -12,6 +12,7 @@
 
 pub mod api;
 pub mod console;
+pub mod console_view;
 pub mod health;
 
 use std::sync::OnceLock;
