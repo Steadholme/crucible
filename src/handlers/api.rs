@@ -178,10 +178,7 @@ pub async fn run_scan(
 // ---------------------------------------------------------------------------
 
 /// Read the `file` field (bytes + filename) from a multipart body; other fields are drained.
-async fn read_multipart(
-    state: &AppState,
-    request: Request,
-) -> Result<(String, Vec<u8>), Response> {
+async fn read_multipart(state: &AppState, request: Request) -> Result<(String, Vec<u8>), Response> {
     let mut multipart = Multipart::from_request(request, state).await.map_err(|e| {
         error_response(
             StatusCode::BAD_REQUEST,

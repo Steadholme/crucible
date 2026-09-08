@@ -47,6 +47,10 @@ pub trait Store: Send + Sync {
     async fn get_ioc(&self, hash: &str) -> Option<Ioc>;
     /// Insert an IOC. Returns `Ok(true)` when newly inserted, `Ok(false)` on an existing hash.
     async fn add_ioc(&self, ioc: &Ioc) -> Result<bool, StoreError>;
+    /// Remove an IOC by hash. Returns `Ok(true)` when a row was removed, `Ok(false)` when the hash
+    /// was not on the list. Removing an IOC only stops FUTURE scans matching it — verdicts already
+    /// recorded against that hash are historical facts and are never rewritten.
+    async fn remove_ioc(&self, hash: &str) -> Result<bool, StoreError>;
 }
 
 // --------------------------------------------------------------------------------------
@@ -118,7 +122,11 @@ impl Store for InMemoryStore {
     async fn list_iocs(&self) -> Vec<Ioc> {
         let i = self.iocs.lock().expect("iocs lock poisoned");
         let mut v: Vec<Ioc> = i.clone();
-        v.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| a.hash.cmp(&b.hash)));
+        v.sort_by(|a, b| {
+            b.created_at
+                .cmp(&a.created_at)
+                .then_with(|| a.hash.cmp(&b.hash))
+        });
         v.truncate(LIST_LIMIT);
         v
     }
@@ -139,6 +147,13 @@ impl Store for InMemoryStore {
         }
         i.push(ioc.clone());
         Ok(true)
+    }
+
+    async fn remove_ioc(&self, hash: &str) -> Result<bool, StoreError> {
+        let mut i = self.iocs.lock().expect("iocs lock poisoned");
+        let before = i.len();
+        i.retain(|x| x.hash != hash);
+        Ok(i.len() != before)
     }
 }
 
@@ -238,7 +253,10 @@ impl PgStore {
     }
 
     async fn get_sample_async(&self, sha256: &str) -> Result<Option<Sample>, sqlx::Error> {
-        let sql = format!("SELECT {} FROM samples WHERE sha256 = $1", Self::SAMPLE_COLS);
+        let sql = format!(
+            "SELECT {} FROM samples WHERE sha256 = $1",
+            Self::SAMPLE_COLS
+        );
         let row = sqlx::query(&sql)
             .bind(sha256)
             .fetch_optional(&self.pool)
@@ -336,6 +354,14 @@ impl PgStore {
         .await?;
         Ok(res.rows_affected() == 1)
     }
+
+    async fn remove_ioc_async(&self, hash: &str) -> Result<bool, sqlx::Error> {
+        let res = sqlx::query("DELETE FROM iocs WHERE hash = $1")
+            .bind(hash)
+            .execute(&self.pool)
+            .await?;
+        Ok(res.rows_affected() == 1)
+    }
 }
 
 #[async_trait]
@@ -383,6 +409,12 @@ impl Store for PgStore {
 
     async fn add_ioc(&self, ioc: &Ioc) -> Result<bool, StoreError> {
         self.add_ioc_async(ioc)
+            .await
+            .map_err(|e| StoreError::Backend(e.to_string()))
+    }
+
+    async fn remove_ioc(&self, hash: &str) -> Result<bool, StoreError> {
+        self.remove_ioc_async(hash)
             .await
             .map_err(|e| StoreError::Backend(e.to_string()))
     }

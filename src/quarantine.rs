@@ -68,7 +68,9 @@ impl Quarantine {
 
 /// True for a 64-character lowercase hex string (a SHA-256 digest).
 fn is_sha256(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 fn invalid(msg: &str) -> std::io::Error {

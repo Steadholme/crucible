@@ -11,7 +11,9 @@ fn app() -> axum::Router {
 }
 
 async fn body_string(resp: axum::response::Response) -> String {
-    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+    let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+        .await
+        .unwrap();
     String::from_utf8(bytes.to_vec()).unwrap()
 }
 
@@ -20,11 +22,51 @@ const EICAR: &str = r#"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST
 #[tokio::test]
 async fn healthz_ok() {
     let resp = app()
-        .oneshot(Request::builder().uri("/healthz").body(Body::empty()).unwrap())
+        .oneshot(
+            Request::builder()
+                .uri("/healthz")
+                .body(Body::empty())
+                .unwrap(),
+        )
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(body_string(resp).await, "ok");
+}
+
+#[tokio::test]
+async fn stylesheet_is_public_immutable_and_linked() {
+    let router = app();
+    let response = router
+        .clone()
+        .oneshot(
+            Request::get("/assets/crucible-20260908.css")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers().get(header::CACHE_CONTROL).unwrap(),
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(
+        response
+            .headers()
+            .get(header::X_CONTENT_TYPE_OPTIONS)
+            .unwrap(),
+        "nosniff"
+    );
+    let html = body_string(
+        router
+            .oneshot(Request::get("/").body(Body::empty()).unwrap())
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert!(html.contains("/assets/crucible-20260908.css"));
+    assert!(!html.contains("<style>"));
 }
 
 #[tokio::test]
@@ -55,7 +97,10 @@ async fn scan_eicar_is_malicious_and_dedups() {
             Request::builder()
                 .method("POST")
                 .uri("/api/scan")
-                .header(header::AUTHORIZATION, format!("Bearer {DEFAULT_SERVICE_TOKEN}"))
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {DEFAULT_SERVICE_TOKEN}"),
+                )
                 .header("x-crucible-source", "corvid")
                 .body(Body::from(EICAR))
                 .unwrap(),
@@ -67,7 +112,11 @@ async fn scan_eicar_is_malicious_and_dedups() {
     assert_eq!(json["verdict"], "malicious");
     assert_eq!(json["cached"], false);
     let sha = json["sha256"].as_str().unwrap().to_string();
-    assert!(json["findings"].as_array().unwrap().iter().any(|f| f["type"] == "known_signature"));
+    assert!(json["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "known_signature"));
 
     // Identical resubmission -> served from the dedup cache.
     let resp = router
@@ -76,7 +125,10 @@ async fn scan_eicar_is_malicious_and_dedups() {
             Request::builder()
                 .method("POST")
                 .uri("/api/scan")
-                .header(header::AUTHORIZATION, format!("Bearer {DEFAULT_SERVICE_TOKEN}"))
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {DEFAULT_SERVICE_TOKEN}"),
+                )
                 .body(Body::from(EICAR))
                 .unwrap(),
         )
@@ -109,7 +161,10 @@ async fn scan_benign_text_is_clean() {
             Request::builder()
                 .method("POST")
                 .uri("/api/scan")
-                .header(header::AUTHORIZATION, format!("Bearer {DEFAULT_SERVICE_TOKEN}"))
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {DEFAULT_SERVICE_TOKEN}"),
+                )
                 .header("x-crucible-filename", "notes.txt")
                 .body(Body::from("tuesday standup notes, nothing to see here\n"))
                 .unwrap(),
@@ -129,7 +184,10 @@ async fn empty_body_rejected() {
             Request::builder()
                 .method("POST")
                 .uri("/api/scan")
-                .header(header::AUTHORIZATION, format!("Bearer {DEFAULT_SERVICE_TOKEN}"))
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {DEFAULT_SERVICE_TOKEN}"),
+                )
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -163,4 +221,105 @@ async fn detail_unknown_sample_404() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+}
+
+/// Adding then removing an IOC. Both writes are CSRF-guarded double submits, and removal only
+/// changes what a FUTURE scan matches — it never rewrites a verdict already recorded.
+#[tokio::test]
+async fn ioc_add_then_remove_round_trip() {
+    let router = app();
+    let hash = "b".repeat(64);
+
+    // The console page mints the CSRF token and sets the matching cookie.
+    let page = router
+        .clone()
+        .oneshot(Request::builder().uri("/iocs").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    let cookie = page
+        .headers()
+        .get(header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_string();
+    let token = cookie.split_once('=').unwrap().1.to_string();
+
+    let post = |uri: &'static str, body: String, cookie: String| {
+        Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header(header::COOKIE, cookie)
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap()
+    };
+
+    let added = router
+        .clone()
+        .oneshot(post(
+            "/iocs",
+            format!("csrf_token={token}&hash={hash}&label=synthetic"),
+            cookie.clone(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(added.status(), StatusCode::SEE_OTHER);
+
+    let listed = router
+        .clone()
+        .oneshot(Request::builder().uri("/iocs").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert!(body_string(listed).await.contains("synthetic"));
+
+    // A removal without the cookie-matching token is refused.
+    let forged = router
+        .clone()
+        .oneshot(post(
+            "/iocs/remove",
+            format!("csrf_token=wrong&hash={hash}"),
+            cookie.clone(),
+        ))
+        .await
+        .unwrap();
+    assert_eq!(forged.status(), StatusCode::BAD_REQUEST);
+
+    let removed = router
+        .clone()
+        .oneshot(post(
+            "/iocs/remove",
+            format!("csrf_token={token}&hash={hash}"),
+            cookie,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(removed.status(), StatusCode::SEE_OTHER);
+
+    let after = router
+        .oneshot(Request::builder().uri("/iocs").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert!(!body_string(after).await.contains("synthetic"));
+}
+
+/// The four console pages the app bar links to all render.
+#[tokio::test]
+async fn console_pages_render() {
+    for (uri, marker) in [
+        ("/samples", "Recorded samples"),
+        ("/iocs", "Known-bad hashes"),
+        ("/api", "POST /api/scan"),
+    ] {
+        let resp = app()
+            .oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{uri} should render");
+        assert!(body_string(resp).await.contains(marker), "{uri}");
+    }
 }

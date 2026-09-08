@@ -66,11 +66,22 @@ pub struct AppState {
 pub fn app(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(handlers::health::healthz))
+        .route(handlers::APP_CSS_PATH, get(handlers::app_css_asset))
         // --- SSO web console ---
         .route("/", get(handlers::console::index))
         .route("/scan", post(handlers::console::paste_scan))
-        .route("/iocs", post(handlers::console::add_ioc))
-        .route("/api/sample/{sha256}", get(handlers::console::sample_detail))
+        .route("/samples", get(handlers::pages::samples_page))
+        .route("/sample/{sha256}", get(handlers::pages::sample_page))
+        .route(
+            "/iocs",
+            get(handlers::pages::iocs_page).post(handlers::console::add_ioc),
+        )
+        .route("/iocs/remove", post(handlers::console::remove_ioc))
+        .route("/api", get(handlers::pages::api_page))
+        .route(
+            "/api/sample/{sha256}",
+            get(handlers::console::sample_detail),
+        )
         // --- public service-token scan API ---
         .route("/api/scan", post(handlers::api::scan))
         .with_state(state)
@@ -106,7 +117,9 @@ pub async fn build_state_from_env() -> Result<AppState, String> {
         "postgres" => {
             let database_url = env_nonempty("CRUCIBLE_DATABASE_URL")
                 .or_else(|| env_nonempty("DATABASE_URL"))
-                .ok_or_else(|| "CRUCIBLE_STORE=postgres requires CRUCIBLE_DATABASE_URL".to_string())?;
+                .ok_or_else(|| {
+                    "CRUCIBLE_STORE=postgres requires CRUCIBLE_DATABASE_URL".to_string()
+                })?;
             tracing::info!("CRUCIBLE_STORE=postgres — connecting to database");
             let pg = PgStore::connect(&database_url)
                 .await
@@ -118,7 +131,11 @@ pub async fn build_state_from_env() -> Result<AppState, String> {
             Arc::new(pg)
         }
         "memory" => Arc::new(InMemoryStore::new()),
-        other => return Err(format!("unknown CRUCIBLE_STORE={other} (use memory|postgres)")),
+        other => {
+            return Err(format!(
+                "unknown CRUCIBLE_STORE={other} (use memory|postgres)"
+            ))
+        }
     };
 
     let quarantine = Arc::new(Quarantine::new(config.data_dir.clone()));

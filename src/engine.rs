@@ -275,8 +275,7 @@ fn contains_ci(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 /// The EICAR anti-malware test string — a benign industry-standard detection probe.
-const EICAR: &[u8] =
-    br#"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"#;
+const EICAR: &[u8] = br#"X5O!P%@AP[4\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*"#;
 
 /// Suspicious script tokens (executable intent). Each match contributes to a single rolled-up
 /// `suspicious_script` finding so a noisy file does not explode the findings list.
@@ -395,7 +394,10 @@ pub fn analyze(bytes: &[u8], filename: &str) -> Features {
             findings.push(Finding::new(
                 "office_macro",
                 Severity::High,
-                format!("embedded VBA / auto-exec macro markers: {}", hits.join(", ")),
+                format!(
+                    "embedded VBA / auto-exec macro markers: {}",
+                    hits.join(", ")
+                ),
             ));
         }
     }
@@ -709,7 +711,10 @@ mod tests {
 
     #[test]
     fn benign_text_is_clean() {
-        let f = analyze(b"just some harmless meeting notes for tuesday.\n", "notes.txt");
+        let f = analyze(
+            b"just some harmless meeting notes for tuesday.\n",
+            "notes.txt",
+        );
         let (_, verdict) = score_and_verdict(&f.findings);
         assert_eq!(verdict, Verdict::Clean);
     }

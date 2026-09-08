@@ -249,7 +249,12 @@ mod tests {
     fn disabled_sink_is_noop_and_never_drops() {
         let sink = AuditSink::disabled();
         for _ in 0..1000 {
-            sink.emit(AuditEvent::info("crucible.scan", "api", "sha", "verdict=clean"));
+            sink.emit(AuditEvent::info(
+                "crucible.scan",
+                "api",
+                "sha",
+                "verdict=clean",
+            ));
         }
         assert_eq!(sink.dropped(), 0);
     }

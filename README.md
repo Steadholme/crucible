@@ -98,3 +98,37 @@ the live host:
 
 Boots **zero-config** on the in-memory store. A `malicious` verdict emits a non-blocking
 `crucible.malicious` audit event (content hash + verdict only — never the sample bytes).
+
+## Frontend (v2, 2026-09-08)
+
+The console follows the shared Steadholme v2 system implemented from the Figma
+file `dG5QPPj6SprOfEoL2CNZ5H` (Crucible, ember accent). `/assets/crucible-20260908.css`
+is `crates/odyssey`'s canonical layer, then this repo's `static/service.css`;
+bump the date in `src/handlers/mod.rs` (`APP_CSS_PATH`) and in `tests/scan_flow.rs`
+together when the CSS changes.
+
+Every page renders through `page(title, active, theme, email, body)`, which fills
+the theme attributes, the stylesheet, the footer and the app bar — the app bar
+last, so the one caller-supplied chrome value can never be re-scanned as a
+template marker. The theme comes from the `__Secure-theme` cookie.
+
+The console gained the three pages the design calls for, all read views over the
+same store: `/samples` (search plus verdict chips, the full table with size and
+the JSON link), `/iocs` (the hash list, the add form, and what a match does), and
+`/api` (the two endpoints stated as definitions, with a request example). The
+JSON sample endpoint keeps its path; `/sample/{sha256}` is the HTML view of the
+same record, and it says plainly whether the findings were re-derived from
+quarantined bytes or whether only the recorded counters remain.
+
+Removing an IOC is new. It is CSRF-guarded exactly like adding one, and it
+changes future scans only: a verdict already recorded against that hash is a
+fact about a past submission and is never rewritten.
+
+Several unit tests pin an FNV fingerprint of the rendered HTML. They are
+characterization tests, not contracts — when the markup changes deliberately,
+recompute the value from the failure output and check that the semantic
+assertions beside it still describe the new markup.
+
+`src/bin/crucible_fixture.rs` serves the console on 127.0.0.1:9134 from the
+in-memory store with synthetic sample and IOC rows. The rows are metadata only;
+no real sample is involved and nothing is ever executed.

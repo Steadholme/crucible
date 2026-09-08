@@ -14,12 +14,12 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::json;
 
-use crate::auth::{self, Identity};
+use crate::auth;
 use crate::engine::{self, Finding};
 use crate::error::AppError;
 use crate::handlers::api::{run_scan, ScanOutcome};
 use crate::handlers::console_view;
-use crate::handlers::{html_with_csrf, page, redirect};
+use crate::handlers::{html_with_csrf, page, redirect, theme_of};
 use crate::model::Ioc;
 use crate::{now_secs, AppState};
 
@@ -33,8 +33,12 @@ const PASTE_MAX: usize = 1024 * 1024;
 pub async fn index(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let who = auth::identity(&headers);
     let csrf = auth::new_csrf_token();
-    let body = build_dashboard(&state, &who, &csrf, None, None).await;
-    html_with_csrf(StatusCode::OK, page("Crucible", Some(&who.email), &body), &csrf)
+    let body = build_dashboard(&state, &csrf, None, None).await;
+    html_with_csrf(
+        StatusCode::OK,
+        page("Console", "/", theme_of(&headers), Some(&who.email), &body),
+        &csrf,
+    )
 }
 
 // ===========================================================================
@@ -64,7 +68,6 @@ pub async fn paste_scan(
     if !auth::verify_csrf(&headers, &form.csrf_token) {
         let body = build_dashboard(
             &state,
-            &who,
             &csrf,
             None,
             Some("Your session token expired. Reload the page and submit again."),
@@ -72,7 +75,7 @@ pub async fn paste_scan(
         .await;
         return html_with_csrf(
             StatusCode::BAD_REQUEST,
-            page("Crucible", Some(&who.email), &body),
+            page("Console", "/", theme_of(&headers), Some(&who.email), &body),
             &csrf,
         );
     }
@@ -80,10 +83,10 @@ pub async fn paste_scan(
     let bytes = match decode_paste(&form.mode, &form.content) {
         Ok(b) => b,
         Err(msg) => {
-            let body = build_dashboard(&state, &who, &csrf, None, Some(&msg)).await;
+            let body = build_dashboard(&state, &csrf, None, Some(&msg)).await;
             return html_with_csrf(
                 StatusCode::BAD_REQUEST,
-                page("Crucible", Some(&who.email), &body),
+                page("Console", "/", theme_of(&headers), Some(&who.email), &body),
                 &csrf,
             );
         }
@@ -96,8 +99,12 @@ pub async fn paste_scan(
         filename
     };
     let outcome = run_scan(&state, &bytes, filename, &who.email).await;
-    let body = build_dashboard(&state, &who, &csrf, Some(&outcome), None).await;
-    html_with_csrf(StatusCode::OK, page("Crucible", Some(&who.email), &body), &csrf)
+    let body = build_dashboard(&state, &csrf, Some(&outcome), None).await;
+    html_with_csrf(
+        StatusCode::OK,
+        page("Console", "/", theme_of(&headers), Some(&who.email), &body),
+        &csrf,
+    )
 }
 
 // ===========================================================================
@@ -147,6 +154,36 @@ pub async fn add_ioc(
     Ok(redirect("/"))
 }
 
+/// `POST /iocs/remove` — take one hash off the known-bad list.
+///
+/// CSRF-guarded exactly like the add path. Removal only changes FUTURE scans: verdicts already
+/// recorded against that hash stay as they were, because they are facts about a past submission.
+pub async fn remove_ioc(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<IocRemoveForm>,
+) -> Result<Response, AppError> {
+    if !auth::verify_csrf(&headers, &form.csrf_token) {
+        return Err(AppError::BadRequest(
+            "Your session token expired. Reload the page and submit again.".to_string(),
+        ));
+    }
+    let hash = normalize_hash(&form.hash);
+    if hash.is_empty() {
+        return Err(AppError::BadRequest("Enter a valid file hash.".to_string()));
+    }
+    state.store.remove_ioc(&hash).await?;
+    Ok(redirect("/iocs"))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct IocRemoveForm {
+    #[serde(default)]
+    pub csrf_token: String,
+    #[serde(default)]
+    pub hash: String,
+}
+
 // ===========================================================================
 // GET /api/sample/{sha256} — sample detail (JSON)
 // ===========================================================================
@@ -154,10 +191,7 @@ pub async fn add_ioc(
 /// SSO-gated JSON detail. Returns the stored row plus the full finding list, re-derived
 /// deterministically from the quarantined bytes (the bytes are inert input to the analyzer — never
 /// executed). If the bytes are no longer in quarantine, only the stored metadata is returned.
-pub async fn sample_detail(
-    State(state): State<AppState>,
-    Path(sha256): Path<String>,
-) -> Response {
+pub async fn sample_detail(State(state): State<AppState>, Path(sha256): Path<String>) -> Response {
     let sha = normalize_hash(&sha256);
     let Some(sample) = state.store.get_sample(&sha).await else {
         return (
@@ -202,7 +236,6 @@ pub async fn sample_detail(
 
 async fn build_dashboard(
     state: &AppState,
-    who: &Identity,
     csrf: &str,
     result: Option<&ScanOutcome>,
     error: Option<&str>,
@@ -222,15 +255,7 @@ async fn build_dashboard(
         findings: &outcome.findings,
     });
 
-    console_view::render_dashboard(
-        &who.email,
-        csrf,
-        &samples,
-        &iocs,
-        stats,
-        result.as_ref(),
-        error,
-    )
+    console_view::render_dashboard(csrf, &samples, &iocs, stats, result.as_ref(), error)
 }
 
 /// Decode the paste box into bytes. `hex` parses whitespace-tolerant hex; anything else is UTF-8.
@@ -243,9 +268,8 @@ fn decode_paste(mode: &str, content: &str) -> Result<Vec<u8>, String> {
         if compact.len() % 2 != 0 {
             return Err("Hex input has an odd number of digits.".to_string());
         }
-        hex::decode(&compact).map_err(|_| {
-            "Hex input contains non-hex characters (use 0-9 a-f).".to_string()
-        })
+        hex::decode(&compact)
+            .map_err(|_| "Hex input contains non-hex characters (use 0-9 a-f).".to_string())
     } else {
         Ok(content.as_bytes().to_vec())
     }
@@ -304,13 +328,6 @@ mod tests {
         }
     }
 
-    fn identity() -> Identity {
-        Identity {
-            subject: "sub_test".to_string(),
-            email: "analyst@example.test".to_string(),
-        }
-    }
-
     fn byte_fingerprint(value: &str) -> u64 {
         value
             .as_bytes()
@@ -323,13 +340,13 @@ mod tests {
     #[tokio::test]
     async fn render_dashboard_empty() {
         let state = crate::build_dev_state();
-        let html = build_dashboard(&state, &identity(), "csrf<&", None, None).await;
+        let html = build_dashboard(&state, "csrf<&", None, None).await;
 
         assert!(html.contains("<div class=\"stat__num\">0</div>"));
         assert!(html.contains("No samples yet."));
         assert!(html.contains("No IOC hashes yet."));
         assert!(!html.contains("role=\"alert\""));
-        assert_eq!(byte_fingerprint(&html), 9_763_831_558_015_801_237);
+        assert_eq!(byte_fingerprint(&html), 5_918_043_190_623_345_795);
     }
 
     #[tokio::test]
@@ -350,28 +367,33 @@ mod tests {
             .await
             .unwrap();
 
-        let html = build_dashboard(&state, &identity(), "csrf<&", None, None).await;
+        let html = build_dashboard(&state, "csrf<&", None, None).await;
 
         assert!(html.contains("<div class=\"stat__num\">1</div>"));
         assert!(html.contains("sample-table"));
         assert!(html.contains("ioc-item"));
-        assert_eq!(byte_fingerprint(&html), 13_537_394_453_706_468_786);
+        assert_eq!(byte_fingerprint(&html), 16_139_165_796_161_518_432);
     }
 
     #[tokio::test]
     async fn render_dashboard_error_precedence() {
         let state = crate::build_dev_state();
         let outcome = outcome(true, vec![finding(Severity::Critical)]);
-        let html = build_dashboard(&state, &identity(), "csrf", Some(&outcome), Some("x<y")).await;
+        let html = build_dashboard(&state, "csrf", Some(&outcome), Some("x<y")).await;
 
-        assert!(html.contains("<div class=\"alert alert-danger\" role=\"alert\">x&lt;y</div>"));
-        assert!(!html.contains("<h2>Verdict"));
-        assert_eq!(byte_fingerprint(&html), 16_119_780_670_004_709_462);
+        assert!(html.contains(
+            "<div class=\"banner banner--down\" role=\"alert\"><span class=\"banner__msg\">x&lt;y</span></div>"
+        ));
+        assert!(!html.contains("verdict-tile__word"));
+        assert_eq!(byte_fingerprint(&html), 11_514_236_896_659_455_511);
     }
 
     #[test]
     fn decode_hex_and_text() {
-        assert_eq!(decode_paste("hex", "4d 5a 90 00").unwrap(), vec![0x4D, 0x5A, 0x90, 0x00]);
+        assert_eq!(
+            decode_paste("hex", "4d 5a 90 00").unwrap(),
+            vec![0x4D, 0x5A, 0x90, 0x00]
+        );
         assert_eq!(decode_paste("text", "hi").unwrap(), b"hi".to_vec());
         assert!(decode_paste("hex", "zzz").is_err());
         assert!(decode_paste("hex", "abc").is_err()); // odd length
